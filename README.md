@@ -3,10 +3,11 @@
 A [herdr](https://herdr.dev) plugin that opens a pane beside your agents showing the live
 state of an [AI-DLC](https://github.com/awslabs/aidlc-workflows) workflow:
 
-- **Flowchart of stages**: phases top to bottom, each stage marked pending, running, awaiting
-  approval, revising, done or skipped, with the current stage and the agent working on it.
-- **Units of work**: in Construction, each unit gets its own lane, with its own status for every
-  stage.
+- **Flowchart of stages**: each stage is a box joined by arrows, phase by phase. The box's border
+  and colour show its status (pending, running, awaiting approval, revising, done, skipped), and
+  the current stage carries the agent working on it.
+- **Units of work**: in Construction, each stage box shows one marker per unit; pick a unit with
+  `h`/`l` to see the flow for that unit alone.
 - **Stage details**: what the stage does, the agents involved, its documents and its questions.
 - **Documents**: browse and read the Markdown files the workflow generated, rendered in the
   terminal.

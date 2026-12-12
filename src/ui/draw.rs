@@ -333,20 +333,158 @@ fn draw_flow(f: &mut Frame, area: Rect, app: &App) {
     draw_stage_detail(f, cols[1], app, wf);
 }
 
-/// The flowchart: phases top to bottom, stages under each, a lane per unit in Construction.
+/// A grid of styled cells the flowchart is drawn on.
+struct Canvas {
+    width: usize,
+    rows: Vec<Vec<(char, Style)>>,
+}
+
+impl Canvas {
+    fn new(width: usize) -> Canvas {
+        Canvas {
+            width,
+            rows: Vec::new(),
+        }
+    }
+
+    fn height(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn ensure(&mut self, y: usize) {
+        while self.rows.len() <= y {
+            self.rows.push(vec![(' ', Style::default()); self.width]);
+        }
+    }
+
+    fn put(&mut self, x: usize, y: usize, text: &str, style: Style) {
+        self.ensure(y);
+        for (i, c) in text.chars().enumerate() {
+            if let Some(cell) = self.rows[y].get_mut(x + i) {
+                *cell = (c, style);
+            }
+        }
+    }
+
+    /// Shade a rectangle's background, keeping what is drawn in it.
+    fn shade(&mut self, x: usize, y: usize, w: usize, h: usize, bg: ratatui::style::Color) {
+        for yy in y..y + h {
+            self.ensure(yy);
+            for xx in x..(x + w).min(self.width) {
+                let cell = &mut self.rows[yy][xx];
+                cell.1 = cell.1.bg(bg);
+            }
+        }
+    }
+
+    fn into_lines(self) -> Vec<Line<'static>> {
+        self.rows
+            .into_iter()
+            .map(|row| {
+                let mut spans: Vec<Span<'static>> = Vec::new();
+                let mut buf = String::new();
+                let mut cur: Option<Style> = None;
+                for (c, st) in row {
+                    if cur != Some(st) {
+                        if let Some(prev) = cur {
+                            spans.push(Span::styled(std::mem::take(&mut buf), prev));
+                        }
+                        cur = Some(st);
+                    }
+                    buf.push(c);
+                }
+                if let Some(prev) = cur {
+                    spans.push(Span::styled(buf.trim_end().to_string(), prev));
+                }
+                Line::from(spans)
+            })
+            .collect()
+    }
+}
+
+/// Box-drawing pieces: top-left, top-right, bottom-left, bottom-right, horizontal, vertical.
+struct Border(char, char, char, char, char, char);
+
+fn border_for(status: Status, selected: bool) -> Border {
+    if selected {
+        return Border('┏', '┓', '┗', '┛', '━', '┃');
+    }
+    match status {
+        Status::Running | Status::AwaitingApproval | Status::Revising => {
+            Border('┏', '┓', '┗', '┛', '━', '┃')
+        }
+        Status::Skipped => Border('╭', '╮', '╰', '╯', '┄', '┆'),
+        _ => Border('╭', '╮', '╰', '╯', '─', '│'),
+    }
+}
+
+/// Break a stage name into at most `max_lines` lines of `width`, at hyphens and spaces.
+fn wrap_label(name: &str, width: usize, max_lines: usize) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for c in name.chars() {
+        cur.push(c);
+        if c == '-' || c == ' ' {
+            words.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for w in words {
+        if line.chars().count() + w.trim_end().chars().count() > width && !line.is_empty() {
+            lines.push(line.trim_end().to_string());
+            line = String::new();
+        }
+        line.push_str(&w);
+    }
+    if !line.trim().is_empty() {
+        lines.push(line.trim_end().to_string());
+    }
+    let mut out: Vec<String> = lines
+        .into_iter()
+        .map(|l| truncate(&l, width).trim_end().to_string())
+        .collect();
+    if out.len() > max_lines {
+        out.truncate(max_lines);
+        let last = out.last_mut().unwrap();
+        *last = truncate(&format!("{last}…"), width).trim_end().to_string();
+        if !last.ends_with('…') {
+            last.pop();
+            last.push('…');
+        }
+    }
+    out
+}
+
+const BOX_W: usize = 22;
+const GAP: usize = 4;
+const MARGIN: usize = 1;
+
+/// The flowchart: each phase a band of stage boxes, left to right with arrows, wrapping onto
+/// more rows; in Construction each box also shows one marker per unit.
 fn flow_lines(wf: &Workflow, app: &App, width: usize) -> (Vec<Line<'static>>, usize) {
-    let mut lines = Vec::new();
+    let width = width.max(BOX_W + 2);
+    let mut cv = Canvas::new(width);
     let mut sel_line = 0;
     let rows = app.flow_rows();
     let selected = rows.get(app.flow_sel).copied();
     let current = wf.current_position();
     let next_slug = wf.current.next_stage.as_deref().map(crate::model::slugify);
     let dim = Style::default().fg(theme::DIM);
+    let per_row = ((width - MARGIN + GAP) / (BOX_W + GAP)).max(1);
+    let first_center = MARGIN + BOX_W / 2;
+    let mut y = 0;
+
     for (pi, ph) in wf.phases.iter().enumerate() {
         if pi > 0 {
-            lines.push(Line::from(Span::styled("  │", dim)));
-            lines.push(Line::from(Span::styled("  ▼", dim)));
+            cv.put(first_center, y, "│", dim);
+            cv.put(first_center, y + 1, "▼", dim);
+            y += 2;
         }
+        // Phase heading.
         let st = ph.status();
         let done = ph
             .stages
@@ -355,117 +493,226 @@ fn flow_lines(wf: &Workflow, app: &App, width: usize) -> (Vec<Line<'static>>, us
             .count();
         let title = format!(" {} {} ", st.glyph(), ph.name);
         let count = format!(" {done}/{} ", ph.stages.len());
-        let fill = width.saturating_sub(title.chars().count() + count.chars().count() + 2);
-        lines.push(Line::from(vec![
-            Span::styled("╭", dim),
-            Span::styled(title, theme::status(st).add_modifier(Modifier::BOLD)),
-            Span::styled("─".repeat(fill), dim),
-            Span::styled(count, dim),
-            Span::styled("╮", dim),
-        ]));
-        let name_w = ph
-            .stages
-            .iter()
-            .map(|s| s.name.chars().count())
-            .max()
-            .unwrap_or(10)
-            .clamp(10, 28);
-        let unit_w: Vec<usize> = ph
-            .units
-            .iter()
-            .map(|u| u.name.chars().count().clamp(3, 14))
-            .collect();
+        cv.put(0, y, &"━".repeat(width), dim);
+        cv.put(1, y, &title, theme::status(st).add_modifier(Modifier::BOLD));
+        cv.put(
+            width.saturating_sub(count.chars().count() + 1),
+            y,
+            &count,
+            dim,
+        );
+        y += 1;
+
+        // Units legend, with the lane picked by h/l.
+        let lane = if selected.map(|s| s.0) == Some(pi) && app.unit_sel > 0 {
+            Some(app.unit_sel - 1)
+        } else {
+            None
+        };
         if !ph.units.is_empty() {
-            let mut spans = vec![Span::styled("│ ", dim), Span::raw(" ".repeat(name_w + 6))];
+            let mut x = 1;
+            cv.put(x, y, "units ", dim);
+            x += 6;
             for (ui, u) in ph.units.iter().enumerate() {
-                let style = if app.unit_sel == ui + 1 && selected.map(|s| s.0) == Some(pi) {
+                let us = u.status();
+                let mut style = theme::status(us);
+                if lane == Some(ui) {
+                    style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
+                }
+                let label = format!("{} {}", us.glyph(), u.name);
+                if x + label.chars().count() + 2 > width {
+                    cv.put(x, y, "…", dim);
+                    break;
+                }
+                cv.put(x, y, &label, style);
+                x += label.chars().count() + 3;
+            }
+            y += 1;
+            cv.put(
+                1,
+                y,
+                if lane.is_some() {
+                    "showing one unit · h/l: lane"
+                } else {
+                    "markers: one per unit · h/l: lane"
+                },
+                dim,
+            );
+            y += 1;
+        }
+        y += 1;
+        if ph.stages.is_empty() {
+            cv.put(MARGIN + 1, y, "(no stages listed)", dim);
+            y += 2;
+            continue;
+        }
+
+        let has_units = !ph.units.is_empty();
+        let box_h = if has_units { 5 } else { 4 };
+        let inner = BOX_W - 4;
+        let chunks: Vec<Vec<usize>> = (0..ph.stages.len())
+            .collect::<Vec<_>>()
+            .chunks(per_row)
+            .map(|c| c.to_vec())
+            .collect();
+        for (ri, chunk) in chunks.iter().enumerate() {
+            let top = y;
+            for (ci, &si) in chunk.iter().enumerate() {
+                let s = &ph.stages[si];
+                let x = MARGIN + ci * (BOX_W + GAP);
+                let is_sel = selected == Some((pi, si));
+                if is_sel {
+                    sel_line = top;
+                }
+                // With a lane picked, the box shows that unit's status.
+                let status = lane
+                    .and_then(|ui| ph.units.get(ui))
+                    .and_then(|u| u.stages.iter().find(|x| x.slug == s.slug))
+                    .map(|x| x.status)
+                    .unwrap_or(s.status);
+                let b = border_for(status, is_sel);
+                let bstyle = if is_sel {
                     Style::default()
                         .fg(theme::ACCENT)
-                        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                        .add_modifier(Modifier::BOLD)
+                } else if status == Status::Pending {
+                    dim
                 } else {
-                    Style::default().fg(theme::ACCENT2)
+                    theme::status(status)
                 };
-                let w = unit_w[ui];
-                spans.push(Span::styled(
-                    format!("{:^w$}", truncate(&u.name, w).trim_end()),
-                    style,
-                ));
-                spans.push(Span::raw(" "));
-            }
-            lines.push(Line::from(spans));
-        }
-        if ph.stages.is_empty() {
-            lines.push(Line::from(vec![
-                Span::styled("│ ", dim),
-                Span::styled("(no stages listed)", dim),
-            ]));
-        }
-        for (si, s) in ph.stages.iter().enumerate() {
-            let is_sel = selected == Some((pi, si));
-            if is_sel {
-                sel_line = lines.len();
-            }
-            let branch = if si + 1 == ph.stages.len() {
-                "└─"
-            } else {
-                "├─"
-            };
-            let name_style = if is_sel && app.unit_sel == 0 {
-                theme::selected()
-            } else {
-                theme::status(s.status)
-            };
-            let mut spans = vec![
-                Span::styled("│ ", dim),
-                Span::styled(branch, dim),
-                Span::styled(format!("{} ", s.status.glyph()), theme::status(s.status)),
-                Span::styled(truncate(&s.name, name_w), name_style),
-                Span::raw("  "),
-            ];
-            for (ui, u) in ph.units.iter().enumerate() {
-                let us = u.stages.iter().find(|x| x.slug == s.slug).map(|x| x.status);
-                let (g, style) = match us {
-                    Some(us) => (us.glyph(), theme::status(us)),
-                    None => ("·", dim),
-                };
-                let w = unit_w[ui];
-                let cell = format!("{:^w$}", g);
-                let style = if is_sel && app.unit_sel == ui + 1 {
-                    theme::selected()
+                // Top border, with the status of a stage under way written into it.
+                cv.put(
+                    x,
+                    top,
+                    &format!("{}{}{}", b.0, b.4.to_string().repeat(BOX_W - 2), b.1),
+                    bstyle,
+                );
+                if status.is_active() || status == Status::Failed {
+                    let tag = format!(" {} ", status.label());
+                    cv.put(
+                        x + 2,
+                        top,
+                        &tag,
+                        theme::status(status).add_modifier(Modifier::BOLD),
+                    );
+                }
+                // Body.
+                for row in 1..box_h - 1 {
+                    cv.put(x, top + row, &b.5.to_string(), bstyle);
+                    cv.put(x + BOX_W - 1, top + row, &b.5.to_string(), bstyle);
+                }
+                let label = wrap_label(&s.name, inner - 2, 2);
+                let text_style = if status == Status::Pending || status == Status::Skipped {
+                    dim
                 } else {
-                    style
+                    Style::default().add_modifier(if is_sel || status.is_active() {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    })
                 };
-                spans.push(Span::styled(cell, style));
-                spans.push(Span::raw(" "));
-            }
-            if current == Some((pi, si)) {
-                let who = wf
-                    .current
-                    .active_agent
-                    .clone()
-                    .map(|a| format!(" ◀ {a}"))
-                    .unwrap_or_else(|| " ◀ current".into());
-                spans.push(Span::styled(
-                    who,
-                    Style::default()
-                        .fg(theme::CODE)
-                        .add_modifier(Modifier::BOLD),
-                ));
-            } else if next_slug.as_deref() == Some(s.slug.as_str()) {
-                spans.push(Span::styled(" next", dim));
-            } else if let Some(m) = &s.mode {
-                if s.status == Status::Skipped || m.eq_ignore_ascii_case("skip") {
-                    spans.push(Span::styled(format!(" {m}"), dim));
+                cv.put(x + 2, top + 1, status.glyph(), theme::status(status));
+                for (li, l) in label.iter().enumerate() {
+                    cv.put(x + 4, top + 1 + li, l, text_style);
+                }
+                if has_units {
+                    let mut ux = x + 2;
+                    if ph.units.len() * 2 <= inner {
+                        for (ui, u) in ph.units.iter().enumerate() {
+                            let us = u.stages.iter().find(|x| x.slug == s.slug).map(|x| x.status);
+                            let (g, mut style) = match us {
+                                Some(us) => (us.glyph(), theme::status(us)),
+                                None => ("·", dim),
+                            };
+                            if lane == Some(ui) {
+                                style = style.add_modifier(Modifier::REVERSED);
+                            }
+                            cv.put(ux, top + 3, g, style);
+                            ux += 2;
+                        }
+                    } else {
+                        let n = ph
+                            .units
+                            .iter()
+                            .filter(|u| {
+                                u.stages
+                                    .iter()
+                                    .any(|x| x.slug == s.slug && x.status == Status::Done)
+                            })
+                            .count();
+                        cv.put(
+                            ux,
+                            top + 3,
+                            &format!("{n}/{} units done", ph.units.len()),
+                            dim,
+                        );
+                    }
+                }
+                // Bottom border, tagged with the agent on the current stage or `next`.
+                cv.put(
+                    x,
+                    top + box_h - 1,
+                    &format!("{}{}{}", b.2, b.4.to_string().repeat(BOX_W - 2), b.3),
+                    bstyle,
+                );
+                let tag = if current == Some((pi, si)) {
+                    Some((
+                        format!(
+                            " ⚙ {} ",
+                            truncate(
+                                wf.current.active_agent.as_deref().unwrap_or("current"),
+                                BOX_W - 8
+                            )
+                            .trim_end()
+                        ),
+                        Style::default()
+                            .fg(theme::CODE)
+                            .add_modifier(Modifier::BOLD),
+                    ))
+                } else if next_slug.as_deref() == Some(s.slug.as_str()) {
+                    Some((" next ".to_string(), dim))
+                } else if status == Status::Skipped {
+                    Some((" skipped ".to_string(), dim))
+                } else {
+                    None
+                };
+                if let Some((t, st)) = tag {
+                    cv.put(x + 2, top + box_h - 1, &t, st);
+                }
+                if is_sel {
+                    cv.shade(x + 1, top + 1, BOX_W - 2, box_h - 2, theme::SELECTED_BG);
+                }
+                // Arrow to the next box on this row.
+                if ci + 1 < chunk.len() {
+                    let ay = top + box_h / 2;
+                    cv.put(x + BOX_W, ay, &format!("{}▶ ", "─".repeat(GAP - 2)), dim);
                 }
             }
-            lines.push(Line::from(spans));
+            y = top + box_h;
+            // Wrap to the next row: down from the last box, back left, down into the first.
+            if ri + 1 < chunks.len() {
+                let last_center = MARGIN + (chunk.len() - 1) * (BOX_W + GAP) + BOX_W / 2;
+                if last_center > first_center {
+                    cv.put(first_center, y, "╭", dim);
+                    cv.put(
+                        first_center + 1,
+                        y,
+                        &"─".repeat(last_center - first_center - 1),
+                        dim,
+                    );
+                    cv.put(last_center, y, "╯", dim);
+                } else {
+                    cv.put(first_center, y, "│", dim);
+                }
+                cv.put(first_center, y + 1, "▼", dim);
+                y += 2;
+            }
         }
-        lines.push(Line::from(Span::styled(
-            format!("╰{}╯", "─".repeat(width.saturating_sub(2))),
-            dim,
-        )));
+        y += 1;
     }
-    (lines, sel_line)
+    cv.ensure(y);
+    let _ = cv.height();
+    (cv.into_lines(), sel_line)
 }
 
 fn draw_stage_detail(f: &mut Frame, area: Rect, app: &App, wf: &Workflow) {

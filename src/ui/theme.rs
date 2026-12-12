@@ -12,6 +12,7 @@ pub const WARN: Color = Color::Yellow;
 pub const BAD: Color = Color::Red;
 pub const CODE: Color = Color::Magenta;
 pub const GATE: Color = Color::LightYellow;
+pub const SELECTED_BG: Color = Color::Indexed(237);
 
 pub fn status(s: Status) -> Style {
     let c = match s {
