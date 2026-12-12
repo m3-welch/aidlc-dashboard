@@ -44,7 +44,13 @@ switch to another intent in the space.
 
 ## Install
 
-Needs herdr 0.9.0 or later and a Rust toolchain (1.82+), because install builds from source.
+Requirements:
+
+- **herdr 0.9.0 or later.**
+- **Rust 1.82 or later, with `cargo` on your `PATH`.** herdr builds the plugin from source when it
+  installs or updates it (`cargo build --release --locked`), so there is no prebuilt binary to
+  download. Check with `cargo --version`; install Rust with [rustup](https://rustup.rs), or bring
+  an older toolchain up to date with `rustup update`. The first build takes a minute or two.
 
 ```bash
 herdr plugin install m3-welch/aidlc-dashboard
