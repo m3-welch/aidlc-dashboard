@@ -72,6 +72,15 @@ command = "m3-welch.aidlc-dashboard.toggle"
 description = "AI-DLC dashboard"
 ```
 
+To pin a release instead of following `main`, pass its tag:
+
+```bash
+herdr plugin install m3-welch/aidlc-dashboard --ref 0.1.0
+```
+
+Release tags are the bare version, with no `v` prefix (`0.1.0`, not `v0.1.0`), and match
+`version` in `herdr-plugin.toml` and `Cargo.toml`.
+
 For local development, link a checkout instead (link does not build, so build first):
 
 ```bash
