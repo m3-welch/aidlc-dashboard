@@ -16,6 +16,18 @@ state of an [AI-DLC](https://github.com/awslabs/aidlc-workflows) workflow:
   structured question from the agent SDK), the dashboard shows the question and its options, and
   choosing one sends that choice to the agent.
 
+![Workflow view: phases and stages as a flowchart, with a lane per unit in Construction](docs/screenshots/flow.png)
+
+<table>
+<tr>
+<td width="33%"><img src="docs/screenshots/gate.png" alt="Approval gate view"><br><b>Approval gate</b>: the waiting agent's question and options, answered from the dashboard.</td>
+<td width="33%"><img src="docs/screenshots/questions.png" alt="Questions view"><br><b>Questions</b>: choose an option and write it into the file's <code>[Answer]:</code> tag.</td>
+<td width="33%"><img src="docs/screenshots/documents.png" alt="Documents view"><br><b>Documents</b>: the workflow's Markdown files, rendered.</td>
+</tr>
+</table>
+
+The screenshots use the V2 example project in `tests/fixtures/v2`.
+
 It reads both file layouts:
 
 | Layout | State file | Documents |
