@@ -14,8 +14,64 @@ use crate::stages;
 use super::app::{App, InputFor, Pending, View};
 use super::{markdown, theme};
 
+/// Below this size the dashboard shows a note instead of its views.
+const MIN_W: u16 = 24;
+const MIN_H: u16 = 8;
+
+/// Which pane survives when the window is too small for two.
+#[derive(Clone, Copy, PartialEq)]
+enum Keep {
+    First,
+    Second,
+}
+
+/// Split a view into two panes: side by side when the window is wide enough, stacked when it
+/// is tall enough, else just the pane named by `keep`.
+fn two_panes(
+    area: Rect,
+    side_at: u16,
+    left_pct: u16,
+    top_pct: u16,
+    keep: Keep,
+) -> (Option<Rect>, Option<Rect>) {
+    if area.width >= side_at {
+        let c = Layout::horizontal([
+            Constraint::Percentage(left_pct),
+            Constraint::Percentage(100 - left_pct),
+        ])
+        .split(area);
+        (Some(c[0]), Some(c[1]))
+    } else if area.height >= 18 {
+        let c = Layout::vertical([
+            Constraint::Percentage(top_pct),
+            Constraint::Percentage(100 - top_pct),
+        ])
+        .split(area);
+        (Some(c[0]), Some(c[1]))
+    } else if keep == Keep::First {
+        (Some(area), None)
+    } else {
+        (None, Some(area))
+    }
+}
+
+/// Display width of some spans.
+fn spans_width(spans: &[Span]) -> usize {
+    spans.iter().map(|s| s.content.chars().count()).sum()
+}
+
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
+    if area.width < MIN_W || area.height < MIN_H {
+        let msg = format!("AI-DLC: window too small ({}x{})", area.width, area.height);
+        f.render_widget(
+            Paragraph::new(msg)
+                .wrap(Wrap { trim: true })
+                .style(Style::default().fg(theme::WARN)),
+            area,
+        );
+        return;
+    }
     let gate = gate_banner(app);
     let mut constraints = vec![Constraint::Length(2), Constraint::Length(1)];
     if gate.is_some() {
@@ -33,6 +89,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     draw_tabs(f, chunks[i], app);
     i += 1;
     if let Some(b) = gate {
+        let b = fit_banner(&b, area.width as usize);
         f.render_widget(
             Paragraph::new(b).style(
                 Style::default()
@@ -148,44 +205,52 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
                 .map(|n| n.to_string_lossy().to_string())
         })
         .unwrap_or_default();
+    let width = area.width as usize;
+    let badge = Span::styled(
+        " AI-DLC ",
+        Style::default()
+            .fg(ratatui::style::Color::Black)
+            .bg(theme::ACCENT)
+            .add_modifier(Modifier::BOLD),
+    );
+    let name_room = width.saturating_sub(10).max(4);
     let mut l1 = vec![
-        Span::styled(
-            " AI-DLC ",
-            Style::default()
-                .fg(ratatui::style::Color::Black)
-                .bg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD),
-        ),
+        badge,
         Span::raw(" "),
-        Span::styled(name, Style::default().add_modifier(Modifier::BOLD)),
         Span::styled(
-            format!("  {}", wf.layout.label()),
-            Style::default().fg(theme::DIM),
+            truncate(&name, name_room).trim_end().to_string(),
+            Style::default().add_modifier(Modifier::BOLD),
         ),
     ];
+    // The rest of line 1, most useful first; each goes in only if it fits.
+    let dim = Style::default().fg(theme::DIM);
+    let mut extra = vec![Span::styled(format!("  {}", wf.layout.label()), dim)];
     if let Some(i) = &wf.intent {
-        l1.push(Span::styled(
+        extra.push(Span::styled(
             format!("  {}/{}", wf.space.clone().unwrap_or_default(), i),
-            Style::default().fg(theme::DIM),
+            dim,
         ));
     }
     for key in ["Scope", "Depth", "Project Type"] {
         if let Some(v) = wf.field(key) {
-            l1.push(Span::styled(
+            extra.push(Span::styled(
                 format!("  {}: {v}", key.to_ascii_lowercase()),
-                Style::default().fg(theme::DIM),
+                dim,
             ));
         }
     }
+    for sp in extra {
+        if spans_width(&l1) + sp.content.chars().count() <= width {
+            l1.push(sp);
+        }
+    }
     let cur = &wf.current;
-    let mut l2 = vec![Span::raw(" ")];
-    l2.extend(kv(
+    let mut groups: Vec<Vec<Span<'static>>> = vec![kv(
         "phase",
         cur.lifecycle_phase.clone().unwrap_or_else(|| "-".into()),
         Style::default().fg(theme::ACCENT),
-    ));
-    l2.push(sep());
-    l2.extend(kv(
+    )];
+    groups.push(kv(
         "stage",
         cur.current_stage.clone().unwrap_or_else(|| "-".into()),
         Style::default()
@@ -193,40 +258,100 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
             .add_modifier(Modifier::BOLD),
     ));
     if let Some(s) = &cur.status {
-        l2.push(sep());
-        l2.extend(kv("status", s.clone(), Style::default()));
+        groups.push(kv("status", s.clone(), Style::default()));
     }
     if let Some(a) = &cur.active_agent {
-        l2.push(sep());
-        l2.extend(kv("agent", a.clone(), Style::default().fg(theme::CODE)));
+        groups.push(kv("agent", a.clone(), Style::default().fg(theme::CODE)));
     }
     if let Some(u) = &cur.last_updated {
-        l2.push(sep());
-        l2.extend(kv("updated", u.clone(), Style::default().fg(theme::DIM)));
+        groups.push(kv("updated", u.clone(), dim));
+    }
+    let mut l2 = vec![Span::raw(" ")];
+    for (gi, g) in groups.into_iter().enumerate() {
+        let sep_w = if gi > 0 { spans_width(&[sep()]) } else { 0 };
+        let room = width.saturating_sub(spans_width(&l2) + sep_w);
+        if spans_width(&g) <= room {
+            if gi > 0 {
+                l2.push(sep());
+            }
+            l2.extend(g);
+        } else if gi < 2 && room > 8 {
+            // Phase and stage are worth showing cut short; the rest is dropped.
+            if gi > 0 {
+                l2.push(sep());
+            }
+            let text: String = g.iter().map(|s| s.content.to_string()).collect();
+            l2.push(Span::styled(
+                truncate(&text, room).trim_end().to_string(),
+                Style::default().fg(theme::ACCENT),
+            ));
+            break;
+        } else {
+            break;
+        }
     }
     f.render_widget(Paragraph::new(vec![Line::from(l1), Line::from(l2)]), area);
 }
 
+/// A tab's label at a level of detail: 0 full, 1 short, 2 key and count only.
+fn tab_label(v: View, app: &App, level: u8) -> String {
+    let count = match v {
+        View::Questions => Some(app.open_questions()).filter(|n| *n > 0).map(|n| {
+            if level == 0 {
+                format!("{n} open")
+            } else {
+                n.to_string()
+            }
+        }),
+        View::Gate => Some(app.blocked_agents().len())
+            .filter(|n| *n > 0)
+            .map(|n| {
+                if level == 0 {
+                    format!("{n} waiting")
+                } else {
+                    n.to_string()
+                }
+            }),
+        View::Files => Some(app.artifacts.len().to_string()),
+        View::Flow => None,
+    };
+    let title = match (level, v) {
+        (0, _) => v.title(),
+        (1, View::Flow) => "Flow",
+        (1, View::Files) => "Docs",
+        (1, View::Questions) => "Q&A",
+        (1, View::Gate) => "Gate",
+        _ => "",
+    };
+    let mut label = v.key().to_string();
+    if !title.is_empty() {
+        label.push(' ');
+        label.push_str(title);
+    }
+    if let Some(c) = count {
+        if level == 2 {
+            label.push_str(&format!(" {c}"));
+        } else {
+            label.push_str(&format!(" ({c})"));
+        }
+    }
+    label
+}
+
 fn draw_tabs(f: &mut Frame, area: Rect, app: &App) {
+    let width = area.width as usize;
+    let level = (0..3u8)
+        .find(|&lv| {
+            View::ALL
+                .iter()
+                .map(|&v| tab_label(v, app, lv).chars().count() + 3)
+                .sum::<usize>()
+                < width
+        })
+        .unwrap_or(2);
     let mut spans = vec![Span::raw(" ")];
     for v in View::ALL {
-        let mut label = format!("{} {}", v.key(), v.title());
-        match v {
-            View::Questions => {
-                let n = app.open_questions();
-                if n > 0 {
-                    label.push_str(&format!(" ({n} open)"));
-                }
-            }
-            View::Gate => {
-                let n = app.blocked_agents().len();
-                if n > 0 {
-                    label.push_str(&format!(" ({n} waiting)"));
-                }
-            }
-            View::Files => label.push_str(&format!(" ({})", app.artifacts.len())),
-            View::Flow => {}
-        }
+        let label = tab_label(v, app, level);
         let style = if v == app.view && app.viewer.is_none() {
             Style::default()
                 .fg(ratatui::style::Color::Black)
@@ -245,26 +370,45 @@ fn draw_tabs(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn gate_banner(app: &App) -> Option<Line<'static>> {
+/// Shorten the banner's message so `(press g)` stays on screen.
+fn fit_banner(b: &(String, String, String), width: usize) -> Line<'static> {
+    let (head, msg, tail) = b;
+    let fixed = head.chars().count() + tail.chars().count();
+    if fixed + msg.chars().count() <= width {
+        return Line::from(format!("{head}{msg}{tail}"));
+    }
+    if fixed + 4 <= width {
+        let m = truncate(msg, width - fixed);
+        return Line::from(format!("{head}{}{tail}", m.trim_end()));
+    }
+    Line::from(
+        truncate(&format!(" ◆ gate: {msg}"), width)
+            .trim_end()
+            .to_string(),
+    )
+}
+
+fn gate_banner(app: &App) -> Option<(String, String, String)> {
     if let Some(av) = app.blocked_agents().first() {
         let q = av
             .prompt
             .as_ref()
             .and_then(|p| p.question.last().cloned())
             .unwrap_or_else(|| "waiting for your input".into());
-        return Some(Line::from(format!(
-            " ◆ APPROVAL GATE  {} : {}   (press g)",
-            av.agent.label(),
-            q
-        )));
+        return Some((
+            format!(" ◆ APPROVAL GATE  {} : ", av.agent.label()),
+            q,
+            "   (press g)".into(),
+        ));
     }
     let wf = app.wf.as_ref()?;
     let waiting = wf.awaiting_approval();
     if !waiting.is_empty() {
-        return Some(Line::from(format!(
-            " ◆ Awaiting approval: {}   (press g)",
-            waiting.join(", ")
-        )));
+        return Some((
+            " ◆ Awaiting approval: ".into(),
+            waiting.join(", "),
+            "   (press g)".into(),
+        ));
     }
     None
 }
@@ -286,15 +430,35 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
         "j/k scroll · space/PgDn page · a answer questions · esc close"
     } else {
         match app.view {
-            View::Flow => "j/k stage · h/l unit · enter documents · o open · s state file · c current · i intent · ? help · q quit",
+            View::Flow => "j/k stage · h/l unit · enter documents · o open · s state file · c current · i intent · q quit",
             View::Files => "j/k move · enter open · x clear filter · s state file · tab view · q quit",
-            View::Questions => "j/k question · 1-9 choose · t type · enter write answer · u clear · o open file · q quit",
+            View::Questions => "j/k question · 1-9 choose · enter write answer · t type · u clear · o open file · q quit",
             View::Gate => "j/k agent · 1-9 choose option · t type reply · f focus agent · q quit",
         }
     };
+    // As many hints as fit, in order, always ending with the help key.
+    let width = (area.width as usize).saturating_sub(1);
+    let tail = "? help";
+    let mut text = String::new();
+    for h in hints.split(" · ") {
+        let next = if text.is_empty() {
+            h.to_string()
+        } else {
+            format!("{text} · {h}")
+        };
+        if next.chars().count() + tail.len() + 3 > width {
+            break;
+        }
+        text = next;
+    }
+    let text = if text.is_empty() {
+        tail.to_string()
+    } else {
+        format!("{text} · {tail}")
+    };
     f.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            format!(" {hints}"),
+            format!(" {text}"),
             Style::default().fg(theme::DIM),
         ))),
         area,
@@ -315,11 +479,8 @@ fn truncate(s: &str, w: usize) -> String {
 
 fn draw_flow(f: &mut Frame, area: Rect, app: &App) {
     let Some(wf) = &app.wf else { return };
-    let cols = if area.width >= 100 {
-        Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]).split(area)
-    } else {
-        Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)]).split(area)
-    };
+    let (a, b) = two_panes(area, 100, 58, 62, Keep::First);
+    let cols = [a.unwrap_or_default(), b.unwrap_or_default()];
     let (lines, sel_line) = flow_lines(wf, app, cols[0].width.saturating_sub(2) as usize);
     let inner_h = cols[0].height.saturating_sub(2) as usize;
     let max_scroll = lines.len().saturating_sub(inner_h);
@@ -330,7 +491,9 @@ fn draw_flow(f: &mut Frame, area: Rect, app: &App) {
             .block(panel("Workflow")),
         cols[0],
     );
-    draw_stage_detail(f, cols[1], app, wf);
+    if cols[1].area() > 0 {
+        draw_stage_detail(f, cols[1], app, wf);
+    }
 }
 
 /// A grid of styled cells the flowchart is drawn on.
@@ -459,14 +622,30 @@ fn wrap_label(name: &str, width: usize, max_lines: usize) -> Vec<String> {
     out
 }
 
-const BOX_W: usize = 22;
+/// Stage boxes grow and shrink with the window between these widths.
+const BOX_MIN: usize = 18;
+const BOX_MAX: usize = 30;
 const GAP: usize = 4;
 const MARGIN: usize = 1;
 
 /// The flowchart: each phase a band of stage boxes, left to right with arrows, wrapping onto
 /// more rows; in Construction each box also shows one marker per unit.
 fn flow_lines(wf: &Workflow, app: &App, width: usize) -> (Vec<Line<'static>>, usize) {
-    let width = width.max(BOX_W + 2);
+    if width < BOX_MIN + 2 * MARGIN {
+        return flow_list(wf, app, width);
+    }
+    // As many boxes per row as fit (no more than the longest phase needs), then widen them to
+    // fill the row.
+    let widest = wf
+        .phases
+        .iter()
+        .map(|p| p.stages.len())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let fit = ((width - 2 * MARGIN + GAP) / (BOX_MIN + GAP)).max(1);
+    let per_row = fit.min(widest);
+    let box_w = ((width - 2 * MARGIN - (per_row - 1) * GAP) / per_row).clamp(BOX_MIN, BOX_MAX);
     let mut cv = Canvas::new(width);
     let mut sel_line = 0;
     let rows = app.flow_rows();
@@ -474,8 +653,7 @@ fn flow_lines(wf: &Workflow, app: &App, width: usize) -> (Vec<Line<'static>>, us
     let current = wf.current_position();
     let next_slug = wf.current.next_stage.as_deref().map(crate::model::slugify);
     let dim = Style::default().fg(theme::DIM);
-    let per_row = ((width - MARGIN + GAP) / (BOX_W + GAP)).max(1);
-    let first_center = MARGIN + BOX_W / 2;
+    let first_center = MARGIN + box_w / 2;
     let mut y = 0;
 
     for (pi, ph) in wf.phases.iter().enumerate() {
@@ -528,16 +706,12 @@ fn flow_lines(wf: &Workflow, app: &App, width: usize) -> (Vec<Line<'static>>, us
                 x += label.chars().count() + 3;
             }
             y += 1;
-            cv.put(
-                1,
-                y,
-                if lane.is_some() {
-                    "showing one unit · h/l: lane"
-                } else {
-                    "markers: one per unit · h/l: lane"
-                },
-                dim,
-            );
+            let hint = if lane.is_some() {
+                "showing one unit · h/l: lane"
+            } else {
+                "markers: one per unit · h/l: lane"
+            };
+            cv.put(1, y, truncate(hint, width - 1).trim_end(), dim);
             y += 1;
         }
         y += 1;
@@ -549,7 +723,7 @@ fn flow_lines(wf: &Workflow, app: &App, width: usize) -> (Vec<Line<'static>>, us
 
         let has_units = !ph.units.is_empty();
         let box_h = if has_units { 5 } else { 4 };
-        let inner = BOX_W - 4;
+        let inner = box_w - 4;
         let chunks: Vec<Vec<usize>> = (0..ph.stages.len())
             .collect::<Vec<_>>()
             .chunks(per_row)
@@ -559,7 +733,7 @@ fn flow_lines(wf: &Workflow, app: &App, width: usize) -> (Vec<Line<'static>>, us
             let top = y;
             for (ci, &si) in chunk.iter().enumerate() {
                 let s = &ph.stages[si];
-                let x = MARGIN + ci * (BOX_W + GAP);
+                let x = MARGIN + ci * (box_w + GAP);
                 let is_sel = selected == Some((pi, si));
                 if is_sel {
                     sel_line = top;
@@ -584,11 +758,11 @@ fn flow_lines(wf: &Workflow, app: &App, width: usize) -> (Vec<Line<'static>>, us
                 cv.put(
                     x,
                     top,
-                    &format!("{}{}{}", b.0, b.4.to_string().repeat(BOX_W - 2), b.1),
+                    &format!("{}{}{}", b.0, b.4.to_string().repeat(box_w - 2), b.1),
                     bstyle,
                 );
                 if status.is_active() || status == Status::Failed {
-                    let tag = format!(" {} ", status.label());
+                    let tag = format!(" {} ", truncate(status.label(), box_w - 6).trim_end());
                     cv.put(
                         x + 2,
                         top,
@@ -599,7 +773,7 @@ fn flow_lines(wf: &Workflow, app: &App, width: usize) -> (Vec<Line<'static>>, us
                 // Body.
                 for row in 1..box_h - 1 {
                     cv.put(x, top + row, &b.5.to_string(), bstyle);
-                    cv.put(x + BOX_W - 1, top + row, &b.5.to_string(), bstyle);
+                    cv.put(x + box_w - 1, top + row, &b.5.to_string(), bstyle);
                 }
                 let label = wrap_label(&s.name, inner - 2, 2);
                 let text_style = if status == Status::Pending || status == Status::Skipped {
@@ -640,19 +814,15 @@ fn flow_lines(wf: &Workflow, app: &App, width: usize) -> (Vec<Line<'static>>, us
                                     .any(|x| x.slug == s.slug && x.status == Status::Done)
                             })
                             .count();
-                        cv.put(
-                            ux,
-                            top + 3,
-                            &format!("{n}/{} units done", ph.units.len()),
-                            dim,
-                        );
+                        let t = format!("{n}/{} units done", ph.units.len());
+                        cv.put(ux, top + 3, truncate(&t, inner).trim_end(), dim);
                     }
                 }
                 // Bottom border, tagged with the agent on the current stage or `next`.
                 cv.put(
                     x,
                     top + box_h - 1,
-                    &format!("{}{}{}", b.2, b.4.to_string().repeat(BOX_W - 2), b.3),
+                    &format!("{}{}{}", b.2, b.4.to_string().repeat(box_w - 2), b.3),
                     bstyle,
                 );
                 let tag = if current == Some((pi, si)) {
@@ -661,7 +831,7 @@ fn flow_lines(wf: &Workflow, app: &App, width: usize) -> (Vec<Line<'static>>, us
                             " ⚙ {} ",
                             truncate(
                                 wf.current.active_agent.as_deref().unwrap_or("current"),
-                                BOX_W - 8
+                                box_w - 8
                             )
                             .trim_end()
                         ),
@@ -680,18 +850,18 @@ fn flow_lines(wf: &Workflow, app: &App, width: usize) -> (Vec<Line<'static>>, us
                     cv.put(x + 2, top + box_h - 1, &t, st);
                 }
                 if is_sel {
-                    cv.shade(x + 1, top + 1, BOX_W - 2, box_h - 2, theme::SELECTED_BG);
+                    cv.shade(x + 1, top + 1, box_w - 2, box_h - 2, theme::SELECTED_BG);
                 }
                 // Arrow to the next box on this row.
                 if ci + 1 < chunk.len() {
                     let ay = top + box_h / 2;
-                    cv.put(x + BOX_W, ay, &format!("{}▶ ", "─".repeat(GAP - 2)), dim);
+                    cv.put(x + box_w, ay, &format!("{}▶ ", "─".repeat(GAP - 2)), dim);
                 }
             }
             y = top + box_h;
             // Wrap to the next row: down from the last box, back left, down into the first.
             if ri + 1 < chunks.len() {
-                let last_center = MARGIN + (chunk.len() - 1) * (BOX_W + GAP) + BOX_W / 2;
+                let last_center = MARGIN + (chunk.len() - 1) * (box_w + GAP) + box_w / 2;
                 if last_center > first_center {
                     cv.put(first_center, y, "╭", dim);
                     cv.put(
@@ -713,6 +883,74 @@ fn flow_lines(wf: &Workflow, app: &App, width: usize) -> (Vec<Line<'static>>, us
     cv.ensure(y);
     let _ = cv.height();
     (cv.into_lines(), sel_line)
+}
+
+/// The flowchart for a window too narrow for boxes: one line per stage.
+fn flow_list(wf: &Workflow, app: &App, width: usize) -> (Vec<Line<'static>>, usize) {
+    let rows = app.flow_rows();
+    let selected = rows.get(app.flow_sel).copied();
+    let current = wf.current_position();
+    let dim = Style::default().fg(theme::DIM);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut sel_line = 0;
+    for (pi, ph) in wf.phases.iter().enumerate() {
+        if pi > 0 {
+            lines.push(Line::default());
+        }
+        let st = ph.status();
+        lines.push(Line::from(Span::styled(
+            truncate(&format!("{} {}", st.glyph(), ph.name), width)
+                .trim_end()
+                .to_string(),
+            theme::status(st).add_modifier(Modifier::BOLD),
+        )));
+        let lane = if selected.map(|s| s.0) == Some(pi) && app.unit_sel > 0 {
+            Some(app.unit_sel - 1)
+        } else {
+            None
+        };
+        if let Some(u) = lane.and_then(|ui| ph.units.get(ui)) {
+            lines.push(Line::from(Span::styled(
+                truncate(&format!("unit {}", u.name), width)
+                    .trim_end()
+                    .to_string(),
+                dim,
+            )));
+        }
+        for (si, s) in ph.stages.iter().enumerate() {
+            let status = lane
+                .and_then(|ui| ph.units.get(ui))
+                .and_then(|u| u.stages.iter().find(|x| x.slug == s.slug))
+                .map(|x| x.status)
+                .unwrap_or(s.status);
+            let is_sel = selected == Some((pi, si));
+            if is_sel {
+                sel_line = lines.len();
+            }
+            let mark = if current == Some((pi, si)) {
+                "⚙"
+            } else {
+                " "
+            };
+            let name = truncate(&s.name, width.saturating_sub(4));
+            let mut name_style = if matches!(status, Status::Pending | Status::Skipped) {
+                dim
+            } else {
+                Style::default()
+            };
+            let mut glyph_style = theme::status(status);
+            if is_sel {
+                name_style = theme::selected();
+                glyph_style = glyph_style.bg(theme::SELECTED_BG);
+            }
+            lines.push(Line::from(vec![
+                Span::styled(mark.to_string(), Style::default().fg(theme::CODE)),
+                Span::styled(format!("{} ", status.glyph()), glyph_style),
+                Span::styled(name, name_style),
+            ]));
+        }
+    }
+    (lines, sel_line)
 }
 
 fn draw_stage_detail(f: &mut Frame, area: Rect, app: &App, wf: &Workflow) {
@@ -897,8 +1135,8 @@ fn short_rel(rel: &str, slug: &str) -> String {
 // ----- Files -----
 
 fn draw_files(f: &mut Frame, area: Rect, app: &App) {
-    let cols =
-        Layout::horizontal([Constraint::Percentage(42), Constraint::Percentage(58)]).split(area);
+    let (a, b) = two_panes(area, 80, 42, 40, Keep::First);
+    let cols = [a.unwrap_or_default(), b.unwrap_or_default()];
     let files = app.visible_files();
     let items: Vec<ListItem> = files
         .iter()
@@ -949,6 +1187,9 @@ fn draw_files(f: &mut Frame, area: Rect, app: &App) {
         cols[0],
         &mut state,
     );
+    if cols[1].area() == 0 {
+        return;
+    }
     let preview = files.get(app.file_sel).and_then(|a| {
         std::fs::read_to_string(&a.path)
             .ok()
@@ -975,8 +1216,8 @@ fn draw_files(f: &mut Frame, area: Rect, app: &App) {
 // ----- Questions -----
 
 fn draw_questions(f: &mut Frame, area: Rect, app: &App) {
-    let cols =
-        Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).split(area);
+    let (a, b) = two_panes(area, 80, 40, 35, Keep::Second);
+    let cols = [a.unwrap_or_default(), b.unwrap_or_default()];
     let items: Vec<ListItem> = app
         .questions
         .iter()
@@ -1136,8 +1377,8 @@ fn draw_questions(f: &mut Frame, area: Rect, app: &App) {
 // ----- Gate -----
 
 fn draw_gate(f: &mut Frame, area: Rect, app: &App) {
-    let cols =
-        Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)]).split(area);
+    let (a, b) = two_panes(area, 80, 34, 30, Keep::Second);
+    let cols = [a.unwrap_or_default(), b.unwrap_or_default()];
     let dim = Style::default().fg(theme::DIM);
     let items: Vec<ListItem> = app
         .herdr
@@ -1308,6 +1549,16 @@ fn draw_gate(f: &mut Frame, area: Rect, app: &App) {
 
 // ----- Popups -----
 
+/// Rows that `lines` take when wrapped inside a box `outer` columns wide.
+fn wrapped_height(lines: &[Line], outer: u16) -> u16 {
+    let inner = (outer as usize).saturating_sub(2).max(1);
+    lines
+        .iter()
+        .map(|l| spans_width(&l.spans).max(1).div_ceil(inner))
+        .sum::<usize>()
+        .min(u16::MAX as usize) as u16
+}
+
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width.saturating_sub(2));
     let h = h.min(area.height.saturating_sub(2));
@@ -1394,7 +1645,11 @@ fn draw_confirm(f: &mut Frame, area: Rect, c: &Pending) {
         "y / enter: yes    n / esc: no",
         Style::default().fg(theme::DIM),
     )));
-    let r = centered(area, 72, body.len() as u16 + 2);
+    let r = centered(
+        area,
+        72,
+        wrapped_height(&body, 72.min(area.width.saturating_sub(2))) + 2,
+    );
     f.render_widget(Clear, r);
     f.render_widget(
         Paragraph::new(body)
@@ -1451,10 +1706,106 @@ fn draw_help(f: &mut Frame, area: Rect) {
             }
         })
         .collect();
-    let r = centered(area, 80, lines.len() as u16 + 2);
+    let r = centered(
+        area,
+        80,
+        wrapped_height(&lines, 80.min(area.width.saturating_sub(2))) + 2,
+    );
     f.render_widget(Clear, r);
     f.render_widget(
-        Paragraph::new(lines).block(panel("Keys (any key closes)")),
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(panel("Keys (any key closes)")),
         r,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::app::{AgentView, Pending};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use std::path::PathBuf;
+
+    const SCREEN: &str = "Bash command\n\n  npm test -- widget-cart\n\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again for npm test commands\n  3. No, and tell Claude what to do differently (esc)\n";
+
+    fn app(fixture: &str) -> App {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(fixture);
+        let mut app = App::new(root, None);
+        let json = r#"{"result":{"agents":[{"pane_id":"w1:p1","agent":"claude","agent_status":"blocked","workspace_id":"w1","cwd":"/x"}]}}"#;
+        let agent = crate::herdr::parse_agent_list(json).remove(0);
+        app.herdr.agents = vec![AgentView {
+            agent,
+            waiting: true,
+            screen: Some(SCREEN.into()),
+            prompt: crate::herdr::parse_prompt(SCREEN),
+        }];
+        app
+    }
+
+    fn render(app: &App, w: u16, h: u16) -> String {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| draw(f, app)).unwrap();
+        let buf = t.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+            .collect()
+    }
+
+    #[test]
+    fn every_view_draws_at_every_size() {
+        for fixture in ["v1", "v2"] {
+            let mut a = app(fixture);
+            assert!(a.wf.is_some(), "{fixture} did not load");
+            let sizes = (0..=220u16)
+                .step_by(7)
+                .flat_map(|w| [0u16, 1, 5, 8, 12, 18, 24, 40, 70].map(|h| (w.max(1), h.max(1))));
+            for (w, h) in sizes.collect::<Vec<_>>() {
+                for view in View::ALL {
+                    a.view = view;
+                    for unit in [0, 1] {
+                        a.unit_sel = unit;
+                        render(&a, w, h);
+                    }
+                }
+                a.show_help = true;
+                render(&a, w, h);
+                a.show_help = false;
+                a.confirm = Some(Pending::SendLine {
+                    pane: "w1:p1".into(),
+                    text: "a long reply ".repeat(12),
+                });
+                render(&a, w, h);
+                a.confirm = None;
+            }
+        }
+    }
+
+    #[test]
+    fn flowchart_fits_the_window() {
+        let mut a = app("v2");
+        a.view = View::Flow;
+        for w in [30u16, 50, 80, 99, 100, 140, 200] {
+            let out = render(&a, w, 40);
+            // The stage boxes and their arrows stay inside the window: no box is cut off on
+            // the right, so every row with a box's top-left corner has its top-right corner.
+            for line in out.lines() {
+                let opens = line.matches(['╭', '┏']).count();
+                // A wrap connector's `╭` is closed by a `╯` with no `╰` beside it.
+                let closes = line.matches(['╮', '┓']).count() + line.matches('╯').count()
+                    - line.matches('╰').count();
+                assert_eq!(opens, closes, "width {w}: {line}");
+            }
+            assert!(out.contains("requirements"), "width {w}:\n{out}");
+        }
+        // Too narrow for boxes (narrower than the window minimum allows): one stage a line.
+        let wf = a.wf.as_ref().unwrap();
+        let (lines, _) = flow_lines(wf, &a, 15);
+        let out: String = lines.iter().map(|l| l.to_string() + "\n").collect();
+        assert!(!out.contains('╭'), "{out}");
+        assert!(out.contains("nfr-requir"), "{out}");
+    }
 }

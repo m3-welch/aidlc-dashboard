@@ -9,6 +9,9 @@ state of an [AI-DLC](https://github.com/awslabs/aidlc-workflows) workflow:
 - **Units of work**: in Construction, each stage box shows one marker per unit; pick a unit with
   `h`/`l` to see the flow for that unit alone.
 - **Stage details**: what the stage does, the agents involved, its documents and its questions.
+- **Fits any pane size**: views sit side by side in a wide pane and stack in a narrow one; stage
+  boxes widen, narrow and rewrap to fill the width, and the header, tabs and key hints shorten to
+  fit.
 - **Documents**: browse and read the Markdown files the workflow generated, rendered in the
   terminal.
 - **Questions**: every question in `*-questions.md` files and plans with `[Answer]:` tags.

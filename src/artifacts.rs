@@ -218,6 +218,25 @@ pub fn classify(
     (Some(phase), unit, stage)
 }
 
+/// A cheap fingerprint of every file under `dir` (paths, sizes, mtimes), to notice changes.
+pub fn signature(dir: &Path, extra: &Path) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut files = Vec::new();
+    walk(dir, 0, &mut files);
+    files.push(extra.to_path_buf());
+    files.sort();
+    let mut h = DefaultHasher::new();
+    for f in files {
+        f.hash(&mut h);
+        if let Ok(m) = fs::metadata(&f) {
+            m.len().hash(&mut h);
+            m.modified().ok().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,23 +287,4 @@ mod tests {
         );
         assert_eq!(classify("audit.md", &slugs, &units), (None, None, None));
     }
-}
-
-/// A cheap fingerprint of every file under `dir` (paths, sizes, mtimes), to notice changes.
-pub fn signature(dir: &Path, extra: &Path) -> u64 {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut files = Vec::new();
-    walk(dir, 0, &mut files);
-    files.push(extra.to_path_buf());
-    files.sort();
-    let mut h = DefaultHasher::new();
-    for f in files {
-        f.hash(&mut h);
-        if let Ok(m) = fs::metadata(&f) {
-            m.len().hash(&mut h);
-            m.modified().ok().hash(&mut h);
-        }
-    }
-    h.finish()
 }
