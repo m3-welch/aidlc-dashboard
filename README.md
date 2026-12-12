@@ -114,12 +114,24 @@ Every write asks for confirmation first, showing exactly what will be written or
   Free text for an "Other" option follows its letter (`X - <text>`). The file is read again just
   before writing, only that one line is changed, and the write is refused if the question has
   moved.
-- **Agents and gates**: inside herdr, `herdr agent list` gives the agents whose folder is in the
-  project or that share the dashboard's workspace. herdr reports an agent as `blocked` when it
-  shows an approval or question UI. The dashboard then reads the agent's screen
-  (`herdr agent read`) and finds its numbered options. Choosing one sends the arrow keys from the
+- **Agents and gates**: no agent SDK is involved. The dashboard works through herdr, so it does
+  not depend on which agent runs the workflow. `herdr agent list` gives the agents whose folder
+  is in the project or that share the dashboard's workspace. herdr reports an agent as
+  `blocked` when it shows an approval or question UI. The dashboard then reads the agent's
+  screen (`herdr agent read`) and finds the choices. Choosing one sends the arrow keys from the
   highlighted option and Enter (`herdr agent send-keys`), or the option's number key when no
   option is highlighted. Set `AIDLC_DASHBOARD_SELECT=digits` to always send the number key.
+
+  | Agent | Prompts covered |
+  | --- | --- |
+  | Claude Code | Permission prompts (`❯ 1. Yes` …) and `AskUserQuestion` choices, including description lines under options and `[ ]` multi-select boxes |
+  | GitHub Copilot CLI | Tool permission and folder trust prompts (`1. Yes` … `3. No, and tell Copilot what to do differently (Esc)`) and question pickers |
+  | Others | Any prompt drawn as a numbered list, or an unnumbered list with a `❯` marker |
+
+  Choices inside a box (`│ … │`) are read with the action they approve, such as the command
+  to run. If herdr cannot classify an agent's screen (`unknown`), the dashboard still treats it
+  as waiting when the screen shows choices with a key-hint footer such as
+  `enter to select · esc to cancel`.
 
 ## Development
 

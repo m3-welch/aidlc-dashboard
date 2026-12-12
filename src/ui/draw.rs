@@ -897,7 +897,7 @@ fn draw_gate(f: &mut Frame, area: Rect, app: &App) {
         .agents
         .iter()
         .map(|av| {
-            let g = if av.agent.is_blocked() { "◆ " } else { "  " };
+            let g = if av.waiting { "◆ " } else { "  " };
             ListItem::new(vec![
                 Line::from(vec![
                     Span::styled(g, Style::default().fg(theme::GATE)),
@@ -962,7 +962,7 @@ fn draw_gate(f: &mut Frame, area: Rect, app: &App) {
                 )));
             }
         }
-        Some(av) if !av.agent.is_blocked() => {
+        Some(av) if !av.waiting => {
             l.push(Line::from(vec![
                 Span::raw(av.agent.label()),
                 Span::styled(
@@ -1020,11 +1020,25 @@ fn draw_gate(f: &mut Frame, area: Rect, app: &App) {
                             ),
                         ]));
                     }
+                    if let Some(h) = &p.hint {
+                        l.push(Line::from(Span::styled(format!("agent keys: {h}"), dim)));
+                    }
                     l.push(Line::default());
-                    l.push(Line::from(Span::styled("Press the option's number to choose it in the agent. t: type a reply instead.", dim)));
+                    let how = if p.cursor.is_some() {
+                        "arrow keys and Enter"
+                    } else {
+                        "its number key"
+                    };
+                    l.push(Line::from(Span::styled(
+                        format!("Press 1-{} to choose; the dashboard sends {how} to the agent. t: type a reply instead.", p.options.len()),
+                        dim,
+                    )));
                 }
                 None => {
-                    l.push(Line::from(Span::styled("No numbered options found on its screen. t: type a reply, f: focus the agent.", dim)));
+                    l.push(Line::from(Span::styled(
+                        "No choices found on its screen. t: type a reply, f: focus the agent.",
+                        dim,
+                    )));
                 }
             }
             if let Some(screen) = &av.screen {

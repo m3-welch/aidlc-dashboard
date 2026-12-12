@@ -52,6 +52,8 @@ impl View {
 #[derive(Clone, Debug)]
 pub struct AgentView {
     pub agent: Agent,
+    /// Blocked at a prompt: herdr says so, or its screen shows choices herdr did not classify.
+    pub waiting: bool,
     pub screen: Option<String>,
     pub prompt: Option<Prompt>,
 }
@@ -353,11 +355,7 @@ impl App {
     }
 
     pub fn blocked_agents(&self) -> Vec<&AgentView> {
-        self.herdr
-            .agents
-            .iter()
-            .filter(|a| a.agent.is_blocked())
-            .collect()
+        self.herdr.agents.iter().filter(|a| a.waiting).collect()
     }
 
     fn toast(&mut self, msg: impl Into<String>, err: bool) {
@@ -423,7 +421,7 @@ impl App {
                     self.toast("an agent is waiting at an approval gate: press g", false);
                 }
                 // Keep blocked agents first.
-                self.herdr.agents.sort_by_key(|a| !a.agent.is_blocked());
+                self.herdr.agents.sort_by_key(|a| !a.waiting);
                 self.clamp();
             }
         }
@@ -847,15 +845,19 @@ fn poll_herdr(root: &Path) -> HerdrSnap {
             agents: agents
                 .into_iter()
                 .map(|agent| {
-                    let (screen, prompt) = if agent.is_blocked() {
+                    let (screen, prompt) = if agent.is_blocked() || agent.is_unclassified() {
                         let screen = herdr::read_screen(&agent.pane_id).ok();
                         let prompt = screen.as_deref().and_then(herdr::parse_prompt);
                         (screen, prompt)
                     } else {
                         (None, None)
                     };
+                    // An unclassified screen counts only with a key-hint footer, not a bare numbered list.
+                    let waiting =
+                        agent.is_blocked() || prompt.as_ref().is_some_and(|p| p.hint.is_some());
                     AgentView {
                         agent,
+                        waiting,
                         screen,
                         prompt,
                     }
