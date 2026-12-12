@@ -28,12 +28,18 @@ A [herdr](https://herdr.dev) plugin that opens a TUI pane showing the live state
 9. **Questions.** Detect question files (`*-questions.md`, `## Question N` blocks with options and
    an `[Answer]:` tag) and show them in the TUI, marking which are still unanswered.
 
-## Open questions
+## Decisions
 
-- Answering from the TUI: should approving a gate or picking an answer write back (fill
-  `[Answer]:` in the file, or send the reply to the agent pane through herdr), or is the TUI
-  read-only for now?
-- V2 records gates through its engine (`.aidlc-engine/`, plan-approval asks); exact detection
-  needs checking against a real V2 project.
-- Implementation language. Proposed: Rust with ratatui (same stack as herdr and most herdr
-  plugins; one binary, file watching via `notify`).
+- **Answers are written back.** Answering a question in the TUI writes the `[Answer]:` tag in its
+  file. Approval gates are not files: when the agent shows a multiple-choice prompt, the TUI
+  reads it from the agent's screen through herdr and sends the chosen option back as keys.
+- **Rust with ratatui**, the same stack as herdr; one binary, built by `herdr plugin install`.
+- Every write or key sent to an agent asks for confirmation first.
+
+## Still to check against real projects
+
+- V2 gates that the engine records only in `.aidlc-engine/` without a prompt on screen are shown
+  from the state file (`[?]` stages, `Status` naming an approval) but cannot be answered from the
+  TUI.
+- Prompt detection is tested against Claude Code's selection prompts and plain numbered lists.
+  Other agents' prompt layouts may need adjusting.

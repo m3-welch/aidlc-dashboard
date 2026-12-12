@@ -1,0 +1,36 @@
+id = "m3-welch.aidlc-dashboard"
+name = "AI-DLC dashboard"
+version = "0.1.0"
+# 0.9.0 resolves pane commands against the plugin root.
+min_herdr_version = "0.9.0"
+description = "Live AI-DLC workflow dashboard: stage flowchart, units, documents, questions and approval gates"
+platforms = ["linux", "macos", "windows"]
+
+# `herdr plugin install` builds from source; `herdr plugin link` skips this, so run the same
+# command yourself in a linked checkout.
+[[build]]
+command = ["cargo", "build", "--release", "--locked"]
+
+[[panes]]
+id = "dashboard"
+title = "AI-DLC"
+placement = "split"
+command = ["target/release/aidlc-dashboard"]
+
+[[actions]]
+id = "toggle"
+title = "AI-DLC dashboard: toggle"
+contexts = ["pane", "workspace"]
+command = ["target/release/aidlc-dashboard", "--action", "toggle"]
+
+[[actions]]
+id = "open"
+title = "AI-DLC dashboard: open"
+contexts = ["pane", "workspace"]
+command = ["target/release/aidlc-dashboard", "--action", "open"]
+
+[[actions]]
+id = "close"
+title = "AI-DLC dashboard: close"
+contexts = ["pane", "workspace"]
+command = ["target/release/aidlc-dashboard", "--action", "close"]
